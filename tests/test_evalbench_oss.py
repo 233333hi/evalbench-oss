@@ -1,0 +1,59 @@
+"""Isolated standalone tests for EvalBench OSS (MIT Core)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from evalbench_oss import (
+    EVALUATOR_REGISTRY,
+    compare_ab,
+    evaluate_assertion,
+    generate_demo_ab_datasets,
+    render_junit_xml,
+    render_pr_markdown,
+    run_benchmark,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_all_5_oss_evaluators() -> None:
+    assert len(EVALUATOR_REGISTRY) == 5
+    assert evaluate_assertion({"output": '{"a": 1}'}, {"type": "json_schema_valid", "schema": {"type": "object", "required": ["a"]}})["passed"] is True
+    assert evaluate_assertion({"output": "hello"}, {"type": "exact_match", "expected": "HELLO"})["passed"] is True
+    assert evaluate_assertion({"output": "ref-14-day"}, {"type": "regex_required", "pattern": r"14-day"})["passed"] is True
+    assert evaluate_assertion({"latency_ms": 120.0}, {"type": "latency_sla_ms", "max_ms": 500.0})["passed"] is True
+    assert evaluate_assertion({"prompt_tokens": 400, "completion_tokens": 100}, {"type": "token_budget_cap", "max_tokens": 600})["passed"] is True
+
+
+def test_ab_regression_vs_clean_exit_codes_and_junit_xml() -> None:
+    b1, c1 = generate_demo_ab_datasets(include_regression=True)
+    r1 = compare_ab(b1, c1)
+    assert r1["exit_code"] == 1 and r1["summary"]["regressions_count"] == 1
+    root = ET.fromstring(render_junit_xml(r1))
+    assert int(root.attrib["tests"]) == 3 and int(root.attrib["failures"]) == 1
+    assert "BLOCKED" in render_pr_markdown(r1)
+
+    b2, c2 = generate_demo_ab_datasets(include_regression=False)
+    r2 = compare_ab(b2, c2)
+    assert r2["exit_code"] == 0 and r2["summary"]["regressions_count"] == 0 and r2["summary"]["improvements_count"] == 1
+
+
+def test_throughput_over_10k_assertions_per_sec() -> None:
+    bm = run_benchmark(15000)
+    assert bm["ok"] is True and bm["assertions_per_sec"] >= 10000.0
+
+
+def test_cli_self_test_and_demo_exit_codes() -> None:
+    cp = subprocess.run([sys.executable, "-m", "evalbench_oss.cli", "self-test"], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30)
+    assert cp.returncode == 0, cp.stderr
+    assert json.loads(cp.stdout)["ok"] is True
+
+    cp_reg = subprocess.run([sys.executable, "-m", "evalbench_oss.cli", "demo"], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30)
+    assert cp_reg.returncode == 1
+    cp_ok = subprocess.run([sys.executable, "-m", "evalbench_oss.cli", "demo", "--clean"], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30)
+    assert cp_ok.returncode == 0
