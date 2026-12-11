@@ -1,4 +1,4 @@
-"""Deterministic A/B Regression Gate, JUnit XML & PR Markdown Reporter for EvalBench OSS."""
+"""Deterministic A/B Regression Gate, JUnit XML & PR Markdown Reporter for EvalBench OSS v1.1.0."""
 
 from __future__ import annotations
 
@@ -100,6 +100,14 @@ def generate_demo_ab_datasets(include_regression: bool = True) -> Tuple[List[Dic
         "properties": {"action": {"type": "string", "enum": ["approve", "escalate", "reject"]}, "reason": {"type": "string"}},
         "additionalProperties": False,
     }
+    tools_schema = {
+        "search_docs": {
+            "type": "object",
+            "required": ["query", "limit"],
+            "properties": {"query": {"type": "string", "minLength": 2}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}},
+            "additionalProperties": False,
+        }
+    }
     base = [
         {
             "id": "case_01_schema",
@@ -135,6 +143,19 @@ def generate_demo_ab_datasets(include_regression: bool = True) -> Tuple[List[Dic
             "output": "Verbose response",
             "assertions": [{"type": "latency_sla_ms", "max_ms": 1000.0}],
         },
+        {
+            "id": "case_04_codegen_and_mcp",
+            "name": "Code AST & Tool-Call Schema Check",
+            "latency_ms": 260.0,
+            "prompt_tokens": 750,
+            "completion_tokens": 75,
+            "output": "```python\ndef normalize(val: int) -> int:\n    return max(0, val)\n```",
+            "tool_calls": [{"name": "search_docs", "arguments": {"query": "ci gate", "limit": 5}}],
+            "assertions": [
+                {"type": "code_syntax_ast_valid", "language": "python", "require_fenced": True},
+                {"type": "tool_call_schema_conformance", "tools_schema": tools_schema},
+            ],
+        },
     ]
     cand = json.loads(json.dumps(base))
     cand[2]["latency_ms"] = 280.0
@@ -145,16 +166,34 @@ def generate_demo_ab_datasets(include_regression: bool = True) -> Tuple[List[Dic
 
 def run_benchmark(n_assertions: int = 15000) -> Dict[str, Any]:
     n = max(1000, int(n_assertions))
-    sample = {"id": "b", "latency_ms": 120.0, "prompt_tokens": 600, "completion_tokens": 100, "output": '{"status":"ok"}'}
+    tools_schema = {
+        "search_docs": {
+            "type": "object",
+            "required": ["query", "limit"],
+            "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1}},
+            "additionalProperties": False,
+        }
+    }
+    sample = {
+        "id": "b",
+        "latency_ms": 120.0,
+        "prompt_tokens": 600,
+        "completion_tokens": 100,
+        "output": '{"status":"ok"}',
+        "tool_calls": [{"name": "search_docs", "arguments": {"query": "junit", "limit": 5}}],
+    }
     specs = [
         {"type": "json_schema_valid", "schema": {"type": "object", "required": ["status"]}},
         {"type": "exact_match", "expected": '{"status":"ok"}'},
         {"type": "regex_required", "pattern": r"ok"},
         {"type": "latency_sla_ms", "max_ms": 500.0},
         {"type": "token_budget_cap", "max_tokens": 1000},
+        {"type": "code_syntax_ast_valid", "language": "json"},
+        {"type": "tool_call_schema_conformance", "tools_schema": tools_schema},
     ]
+    k = len(specs)
     t0 = time.perf_counter()
-    passed = sum(1 for i in range(n) if evaluate_assertion(sample, specs[i % 5])["passed"])
+    passed = sum(1 for i in range(n) if evaluate_assertion(sample, specs[i % k])["passed"])
     sec = max(1e-9, time.perf_counter() - t0)
     aps = n / sec
     return {
